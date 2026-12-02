@@ -23,7 +23,7 @@ The `.github/workflows/daily.yml` job runs every day on GitHub Actions. It needs
 4. Save the pipeline state.
 5. Redeploy the portal to the `gh-pages` branch.
 
-A weekly status commit keeps the schedule from being paused for inactivity. To start a run by hand, open **Actions → GH-PM25 daily run → Run workflow**.
+A weekly status commit keeps the schedule from being paused for inactivity. To start a run by hand, open **Actions → GH-PM25 daily run → Run workflow**. A manual run accepts `back` (days to re-map, default 7) and `fire_days` (days of fire detections to reload, default 10), so a longer period can be reprocessed and republished in one run.
 
 ## Method in brief
 

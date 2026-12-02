@@ -30,7 +30,11 @@ import pandas as pd
 from .. import config
 from ..net import download, get
 
-BUCKET = "https://noaa-nesdis-snpp-pds.s3.amazonaws.com"
+# S-NPP first (the record and the model are built on it). NOAA stopped distributing S-NPP VIIRS data after
+# 2026-11-02; NOAA-20 and NOAA-21 carry the same EFIRE product on the same orbit, so they take over.
+BUCKETS = ["https://noaa-nesdis-snpp-pds.s3.amazonaws.com", "https://noaa-nesdis-n20-pds.s3.amazonaws.com",
+           "https://noaa-nesdis-n21-pds.s3.amazonaws.com"]
+BUCKET = BUCKETS[0]
 PREFIX = "VIIRS_EFIRE_VIIRSI_EDR"
 EDR_START = dt.date(2025, 1, 1)
 CACHE = config.RAW / "fires"
@@ -59,13 +63,13 @@ def _session():
 # ---------------------------------------------------------------------------
 # EDR access
 # ---------------------------------------------------------------------------
-def _list_day(day: dt.date) -> list[str]:
+def _list_day(day: dt.date, bucket: str = BUCKET) -> list[str]:
     keys, tok = [], None
     while True:
         p = {"list-type": "2", "prefix": f"{PREFIX}/{day:%Y/%m/%d}/"}
         if tok:
             p["continuation-token"] = tok
-        root = ET.fromstring(get(BUCKET + "/", params=p, timeout=120).content)
+        root = ET.fromstring(get(bucket + "/", params=p, timeout=120).content)
         keys += [c.find("s:Key", NS).text for c in root.findall("s:Contents", NS)]
         if root.findtext("s:IsTruncated", namespaces=NS) != "true":
             return sorted(keys)
@@ -82,7 +86,7 @@ def _in_windows(key: str) -> bool:
     return any(a <= t <= b or a <= t - 1440 <= b for a, b in WINDOWS)
 
 
-def read_granule(key: str) -> dict | None:
+def read_granule(key: str, bucket: str = BUCKET) -> dict | None:
     """Download a whole EFIRE granule (~1 MB; much faster than HTTP range reads) and parse in memory.
 
     Returns fire pixels plus the granule's nadir position and pass direction from the embedded
@@ -90,7 +94,7 @@ def read_granule(key: str) -> dict | None:
     import h5py
     for _ in range(3):
         try:
-            content = _session().get(f"{BUCKET}/{key}", timeout=60).content
+            content = _session().get(f"{bucket}/{key}", timeout=60).content
             with h5py.File(io.BytesIO(content), "r") as f:
                 df = pd.DataFrame({
                     "latitude": f["FP_Latitude"][:], "longitude": f["FP_Longitude"][:], "frp": f["FP_FireRadiativePower"][:],
@@ -144,13 +148,17 @@ def fires_for_day(day: dt.date, workers: int = 48, use_cache: bool = True, probe
     f = CACHE / "edr_daily" / f"{day:%Y%m%d}.parquet"
     if use_cache and f.exists():
         return pd.read_parquet(f), {"day": str(day), "cached": True}
-    keys = _list_day(day)
+    keys, bucket = [], BUCKET
+    for bucket in BUCKETS:
+        keys = _list_day(day, bucket)
+        if keys:
+            break
     cand = [k for k in keys if _in_windows(k)]
     probes = cand[::probe_stride]
     with ThreadPoolExecutor(workers) as ex:
-        got = {g["key"]: g for g in ex.map(read_granule, probes) if g is not None}
+        got = {g["key"]: g for g in ex.map(lambda k: read_granule(k, bucket), probes) if g is not None}
     nodes = [n for n in (_node_from_granule(g) for g in got.values()) if n is not None]
-    diag = dict(day=str(day), n_granules=len(keys), n_probes=len(probes), n_geolocated=len(nodes))
+    diag = dict(day=str(day), bucket=bucket.split("//")[1].split(".")[0], n_granules=len(keys), n_probes=len(probes), n_geolocated=len(nodes))
     if len(nodes) >= 3:
         t_ref = nodes[0][0]
         k = np.array([round((t - t_ref) / PERIOD) for t, _ in nodes])
@@ -172,7 +180,7 @@ def fires_for_day(day: dt.date, workers: int = 48, use_cache: bool = True, probe
         diag.update(mode="window_fallback", n_selected=len(sel))
     todo = [k for k in sel if k not in got]
     with ThreadPoolExecutor(workers) as ex:
-        for g in ex.map(read_granule, todo):
+        for g in ex.map(lambda k: read_granule(k, bucket), todo):
             if g is not None:
                 got[g["key"]] = g
     parts = [_regional(got[k]) for k in sel if k in got]
@@ -243,7 +251,9 @@ def load_recent(days: int = 10) -> pd.DataFrame:
         df, _ = fires_for_day(today - dt.timedelta(days=i))
         if len(df):
             frames.append(clean_edr(df))
-    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["date", "latitude", "longitude", "frp"])
+    if not frames:  # even the wet season has some fires in the region: an empty window means the feed is broken
+        raise RuntimeError(f"no VIIRS fire detections for the last {days} days (EFIRE granules missing in {BUCKETS})")
+    return pd.concat(frames, ignore_index=True)
 
 
 # ---------------------------------------------------------------------------

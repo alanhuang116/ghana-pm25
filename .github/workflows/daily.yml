@@ -5,7 +5,16 @@ name: GH-PM25 daily run
 on:
   schedule:
     - cron: "30 6 * * *"      # 06:30 UTC daily
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      back:
+        description: "Days before today to re-map (7 = normal run; larger values reprocess the archive)"
+        required: false
+        default: "7"
+      fire_days:
+        description: "Days of VIIRS fire detections to (re)load"
+        required: false
+        default: "10"
 
 permissions:
   contents: write
@@ -45,7 +54,10 @@ jobs:
           rm -rf site
 
       - name: Daily run (inputs, 1-km maps D-7..D+1, portal export)
-        run: .venv/bin/python scripts/run_daily.py
+        run: .venv/bin/python scripts/run_daily.py --back "$BACK" --fire-days "$FIRE_DAYS"
+        env:
+          BACK: ${{ inputs.back || '7' }}
+          FIRE_DAYS: ${{ inputs.fire_days || '10' }}
 
       - name: TAHMO weather stations for the Accra view (skipped without credentials)
         if: env.TAHMO_USERNAME != ''
@@ -55,7 +67,9 @@ jobs:
           .venv/bin/python scripts/12_tahmo_accra.py export
 
       - name: Publish 1-km dataset to GitHub Releases
-        run: .venv/bin/python scripts/08_package_release.py --recent 10 --upload
+        run: .venv/bin/python scripts/08_package_release.py --recent "$(( BACK + 3 ))" --upload
+        env:
+          BACK: ${{ inputs.back || '7' }}
 
       - name: Save pipeline state
         run: .venv/bin/python scripts/09_pipeline_state.py save --upload

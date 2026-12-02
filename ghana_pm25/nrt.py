@@ -53,8 +53,26 @@ def update_power() -> pd.DataFrame:
     new = power.fetch(ground.REGION, start, (today - pd.Timedelta(days=1)).strftime("%Y-%m-%d"), refresh_recent=True)
     new = new.dropna(subset=["t2m"])
     out = pd.concat([hist[hist.date < pd.Timestamp(start)], new], ignore_index=True).drop_duplicates(["lat", "lon", "date"], keep="last")
+    out["lon"] = out["lon"] + 0.0  # one spelling of the Greenwich column (-0.0 -> +0.0)
     out.to_parquet(config.INTERIM / "power_daily.parquet")
     return out
+
+
+def lattice_gaps(df: pd.DataFrame, col: str, dates, pad_lat: float, pad_lon: float) -> dict:
+    """QA: lattice nodes over Ghana (plus one node of padding) that are missing or NaN on each mapping date.
+
+    A hole inside a coarse input lattice turns the bilinear interpolation into nearest-node extrapolation and
+    prints a straight seam on the 1-km maps (the lon-0 POWER column, Aug-Nov 2026). Returns {date: n_missing}."""
+    box = df[df.lat.between(config.LAT_MIN - pad_lat, config.LAT_MAX + pad_lat)
+             & df.lon.between(config.LON_MIN - pad_lon, config.LON_MAX + pad_lon)]
+    nodes = box[["lat", "lon"]].drop_duplicates()
+    valid = box.dropna(subset=[col])
+    when = pd.to_datetime(valid.date)
+    if when.dt.tz is not None:
+        when = when.dt.tz_convert(None)
+    per_day = valid.groupby(when.dt.normalize().to_numpy()).size()
+    return {str(pd.Timestamp(d).date()): int(len(nodes) - per_day.get(pd.Timestamp(d), 0))
+            for d in dates if len(nodes) - per_day.get(pd.Timestamp(d), 0) > 0}
 
 
 def ifs_fill(met: pd.DataFrame, days_ahead: int = 1) -> pd.DataFrame:

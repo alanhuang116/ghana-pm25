@@ -80,7 +80,12 @@ def fetch(bbox: dict, start: str, end: str, refresh_recent: bool = False) -> pd.
             for t in _tiles(bbox):
                 frames.append(_fetch_one(p, t, cur, nxt, refresh=refresh_recent and recent))
             cur = nxt + pd.Timedelta(days=1)
-        df = pd.concat(frames).drop_duplicates(["lat", "lon", "date"])
+        # POWER returns the Greenwich column twice: lon = -0.0 holds the MERRA-2 values and lon = +0.0 the GEOS FP-IT
+        # near-real-time values, each NaN outside its own period. drop_duplicates() treats -0.0 == +0.0 and kept the
+        # MERRA-2 point, so the lon-0 nodes vanished for the NRT period and every weather field stepped at 0 deg.
+        df = pd.concat(frames)
+        df["lon"] = df["lon"] + 0.0  # -0.0 -> +0.0
+        df = df.groupby(["lat", "lon", "date"], as_index=False, sort=False)[p].first()  # first non-null of the pair
         if out is None:
             out = df
             base_grid = df[["lat", "lon"]].drop_duplicates().reset_index(drop=True)
