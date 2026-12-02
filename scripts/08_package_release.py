@@ -128,6 +128,43 @@ def build_annual() -> list[Path]:
     return out
 
 
+def build_annual_from_monthly(year: int, repo: str | None, names: set[str]) -> list[Path]:
+    """Annual mean as the day-weighted mean of the year's monthly means.
+
+    A fresh runner holds only the months touched by the current run, so averaging the local daily files
+    (build_annual) gave the mean of the last month or two. Months not rebuilt in this run are taken from the
+    published monthly GeoTIFFs instead."""
+    import rasterio
+    import xarray as xr
+    from ghana_pm25.export import write_geotiff
+    acc, mask, ndays = None, None, 0
+    for m in range(1, 13):
+        name = f"GH-PM25_1km_monthly_mean_{year}-{m:02d}.tif"
+        tif = DIST / name
+        if not tif.exists() and repo and name in names:
+            gh("release", "download", TAG, "-R", repo, "-p", name, "-O", str(tif), "--clobber")
+        if not tif.exists():
+            continue
+        with rasterio.open(tif) as src:
+            a = src.read(1).astype("float64")
+            days = int(src.tags().get("days", 0))
+        if days == 0:
+            continue
+        ok = np.isfinite(a)
+        acc = days * np.where(ok, a, 0.0) if acc is None else acc + days * np.where(ok, a, 0.0)
+        mask = ok if mask is None else (mask | ok)
+        ndays += days
+    if not ndays:
+        return []
+    lons, lats = config.grid_axes()
+    out = DIST / f"GH-PM25_1km_annual_mean_{year}.tif"
+    write_geotiff(xr.Dataset({"pm25": (("lat", "lon"), np.where(mask, acc / ndays, np.nan).astype("float32"))},
+                             coords={"lat": lats, "lon": lons}), "pm25", out)
+    with rasterio.open(out, "r+") as dst:
+        dst.update_tags(days=str(ndays), period=str(year))
+    return [out]
+
+
 def build_stats_and_readme() -> list[Path]:
     DIST.mkdir(exist_ok=True)
     st = pd.read_parquet(config.OUTPUTS / "region_daily_stats.parquet").sort_values(["date", "level", "id"])
@@ -224,7 +261,11 @@ def main():
             merge_remote_month(repo, month, names)
         built += build_month(month)
         print("packaged", month, flush=True)
-    built += build_annual() if args.all else [p for p in build_annual() if p.stem.endswith(str(pd.Timestamp.today().year))]
+    if args.all:
+        built += build_annual()
+    else:
+        for year in sorted({int(m[:4]) for m in months}):
+            built += build_annual_from_monthly(year, repo if args.upload else None, names)
     built += build_stats_and_readme()
     if args.upload:
         for i in range(0, len(built), 10):

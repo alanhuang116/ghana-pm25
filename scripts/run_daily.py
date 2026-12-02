@@ -55,6 +55,7 @@ def main():
     ap.add_argument("--retrain", action="store_true")
     ap.add_argument("--back", type=int, default=7, help="days before today to re-map")
     ap.add_argument("--ahead", type=int, default=1, help="forecast days")
+    ap.add_argument("--fire-days", type=int, default=10, help="days of VIIRS fires to (re)load; raise it to back-fill")
     args = ap.parse_args()
     py = sys.executable
     freshness = {}
@@ -79,7 +80,7 @@ def main():
 
     fires = pd.read_parquet(config.INTERIM / "firms_hist.parquet")
     fires["date"] = pd.to_datetime(fires.date)
-    recent = step("viirs_fires", firms.load_recent, freshness, 10)
+    recent = step("viirs_fires", firms.load_recent, freshness, args.fire_days)
     if recent is not None and len(recent):
         recent["date"] = pd.to_datetime(recent.date)
         fires = pd.concat([fires[fires.date < recent.date.min()], recent], ignore_index=True)
@@ -116,6 +117,14 @@ def main():
     last_cams = pd.to_datetime(cams_df.date).max()
     last_met = pd.to_datetime(met_ext.dropna(subset=["t2m"]).date).max()
     dates = [d for d in pd.date_range(today - pd.Timedelta(days=args.back), today + pd.Timedelta(days=args.ahead)) if d <= min(last_cams, last_met)]
+    # QA: a missing node inside a coarse input lattice prints a straight seam on the 1-km maps
+    cams_ll = cams_df if "lat" in cams_df else cams_df.assign(lat=cams_df.node.str.split("_").str[0].astype(float),
+                                                               lon=cams_df.node.str.split("_").str[1].astype(float))
+    for name, df_, col, plat, plon in (("met", met_ext, "t2m", 0.5, 0.625), ("cams", cams_ll, "cams_pm25", 0.8, 0.8)):
+        gaps = nrt.lattice_gaps(df_, col, dates, plat, plon)
+        if gaps:
+            log(f"WARN {name} lattice has missing nodes on mapping dates: {gaps}")
+            freshness[f"{name}_lattice_gaps"] = gaps
     tiers_f = config.OUTPUTS / "tiers.json"
     tiers = json.loads(tiers_f.read_text()) if tiers_f.exists() else {}
     stats, cube_upd = [], {}

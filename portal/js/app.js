@@ -650,6 +650,7 @@
   async function initValidationTab() {
     try { state.validation = await fetchJSON("validation/validation.json"); } catch (e) { state.validation = null; }
     $("cv-scheme").onchange = renderValidation; $("cv-subset").onchange = renderValidation;
+    if ($("tab-validation").classList.contains("active")) renderValidation();  // opened via #validation before the data arrived
   }
   const MODEL_LABEL = { cams_raw: "CAMS raw", cams_linear: "CAMS + linear bias correction", paperlike_gbdt: "GBDT, AOD + met + DOY (baseline-style)", lgbm: "M1 LightGBM", xgb_ratio: "M2 XGBoost (CAMS ratio)", catboost: "M3 CatBoost", extratrees: "M4 ExtraTrees", stack: "GH-PM25 ensemble (stage 1)", stack_rk: "GH-PM25 final (operational)" };
   function renderValidation() {
